@@ -84,24 +84,52 @@ siwrd_digitizer.TrackerHitCollectionName = ["SiWrDDigis"]
 siwrd_digitizer.ForceHitsOntoSurface = True
 
 ############### DCH Digitizer
-from Configurables import DCHdigi_v02
+try:
+    from Configurables import GGTFTrackFinder, GenfitTrackFitter
+    modern_tracking_api = True
+except ImportError:
+    from Configurables import GGTF_tracking
+    modern_tracking_api = False
 
-dch_digitizer = DCHdigi_v02(
-    "DCHdigi2",
-    InputSimHitCollection=["DCHCollection"],
-    OutputDigihitCollection = ["DCHDigis"],
-    OutputLinkCollection = ["DCHDigisSimAssociationCollection"],
-    DCH_name="DCH_v2",
-    zResolution_mm = 30.,               # in mm
-    xyResolution_mm = 0.1,              # in mm
-    Deadtime_ns = 400.0,                # in ns
-    GasType=0,                          # 0: He(90%)-Isobutane(10%), 1: pure He, 2: Ar(50%)-Ethane(50%), 3: pure Ar
-    ReadoutWindowStartTime_ns=1.0,      # in ns (taking into account time of flight, drift, and signal travel)
-    ReadoutWindowDuration_ns=450.0,     # in ns
-    DriftVelocity_um_per_ns=-1.0,       # in um/ns, if negative, automatically chosen based on GasType
-    SignalVelocity_mm_per_ns=200.0,     # in mm/ns (Default: 2/3 of the speed of light)
-    OutputLevel=INFO,
-)
+if modern_tracking_api:
+    from Configurables import DCHdigi_v02
+
+    dch_digitizer = DCHdigi_v02(
+        "DCHdigi2",
+        InputSimHitCollection=["DCHCollection"],
+        OutputDigihitCollection=["DCHDigis"],
+        OutputLinkCollection=["DCHDigisSimAssociationCollection"],
+        DCH_name="DCH_v2",
+        zResolution_mm=30.,              # in mm
+        xyResolution_mm=0.1,             # in mm
+        Deadtime_ns=400.0,               # in ns
+        GasType=0,                       # 0: He(90%)-Isobutane(10%)
+        ReadoutWindowStartTime_ns=1.0,   # in ns
+        ReadoutWindowDuration_ns=450.0,  # in ns
+        DriftVelocity_um_per_ns=-1.0,    # automatically chosen from GasType
+        SignalVelocity_mm_per_ns=200.0,  # in mm/ns
+        OutputLevel=INFO,
+    )
+    dch_digi_collection = "DCHDigis"
+else:
+    # k4RecTracker 0.7.0's GGTF_tracking consumes the former extension EDM,
+    # whereas DCHdigi_v02 produces edm4hep::SenseWireHitCollection.
+    from Configurables import DCHdigi_v01
+
+    dch_digitizer = DCHdigi_v01(
+        "DCHdigi",
+        DCH_simhits=["DCHCollection"],
+        DCH_DigiCollection=["DCH_DigiCollection"],
+        DCH_DigiSimAssociationCollection=["DCH_DigiSimAssociationCollection"],
+        DCH_name="DCH_v2",
+        fileDataAlg="DataAlgFORGEANT.root",
+        calculate_dndx=False,
+        create_debug_histograms=False,
+        zResolution_mm=30.,
+        xyResolution_mm=0.1,
+        OutputLevel=INFO,
+    )
+    dch_digi_collection = "DCH_DigiCollection"
 
 from Configurables import DDPlanarDigi
 
@@ -160,18 +188,22 @@ dNdxFromTracks = TrackdNdxDelphesBased("dNdxFromTracks",
 
 
 # Load the Geometric Graph Track Finder (GGTF), following example from:
-# k4RecTracker/Tracking/test/testTrackFinder/runTestTrackFinder.py
-from Configurables import GGTFTrackFinder
+# k4RecTracker/Tracking/test/testTrackFinder/runTestTrackFinder.py. The
+# 2026-04-08 Key4HEP release still exposes this component under its former
+# GGTF_tracking name and does not yet contain GenfitTrackFitter. The API was
+# detected above so that the DCH digitizer and finder use the same EDM type.
 
 url = "https://key4hep.web.cern.ch/testFiles/k4RecTracker/SimpleGatrIDEAv3o1.onnx"
 filename = "SimpleGatrIDEAv3o1.onnx"
-subprocess.run(["wget", url, "-O", filename], check=True)
+if not os.path.exists(filename):
+    subprocess.run(["wget", url, "-O", filename], check=True)
 absolute_path = os.path.abspath(filename)
 
-trackFinder = GGTFTrackFinder(
-    "GGTFTrackFinder",
+track_finder_type = GGTFTrackFinder if modern_tracking_api else GGTF_tracking
+trackFinder = track_finder_type(
+    "GGTFTrackFinder" if modern_tracking_api else "GGTF_tracking",
     InputPlanarHitCollections=["VTXBDigis", "VTXDDigis", "SiWrDDigis", "SiWrBDigis"],
-    InputWireHitCollections=["DCHDigis"],
+    InputWireHitCollections=[dch_digi_collection],
     OutputTracksGGTF=["PrefitTracks"],
     ModelPath=absolute_path,
     Tbeta=0.6,    # default clustering parameters
@@ -179,26 +211,29 @@ trackFinder = GGTFTrackFinder(
     OutputLevel=INFO,
 )
 
-# Track fitter using Genfit2, following example from
-# k4RecTracker/Tracking/test/testTrackFitter/runTestTrackFitter.py
-from Configurables import GenfitTrackFitter
+tracking_algorithms = [trackFinder]
+if modern_tracking_api:
+    # Track fitter using Genfit2, following example from
+    # k4RecTracker/Tracking/test/testTrackFitter/runTestTrackFitter.py
+    trackFitter = GenfitTrackFitter(
+        "GenfitTrackFitter",
 
-trackFitter = GenfitTrackFitter(
-    "GenfitTrackFitter",
-    
-    InputTracks=["PrefitTracks"],
-    OutputFittedTracks=["FittedTracks"],
-    OutputFittedTracksWithFilteredHits=["FittedTracksWithFilteredHits"],
-    RunSingleEvaluation = True,
-    UseBrems = True,
-    BetaInit = 100,
-    BetaFinal = 0.1,
-    BetaSteps = 15,
-    InitializationType = 1,
-    SkipTrackOrdering = False,
-    FilterTrackHits = True,
-    OutputLevel=INFO,
-)
+        InputTracks=["PrefitTracks"],
+        OutputFittedTracks=["FittedTracks"],
+        OutputFittedTracksWithFilteredHits=["FittedTracksWithFilteredHits"],
+        RunSingleEvaluation = True,
+        UseBrems = True,
+        BetaInit = 100,
+        BetaFinal = 0.1,
+        BetaSteps = 15,
+        InitializationType = 1,
+        SkipTrackOrdering = False,
+        FilterTrackHits = True,
+        OutputLevel=INFO,
+    )
+    tracking_algorithms.append(trackFitter)
+else:
+    print("Using legacy k4RecTracker API: fitted-track collections will not be produced")
 
 ################ Dual-readout calorimeter
 # SiPM emulation
@@ -388,8 +423,7 @@ application_mgr = ApplicationMgr(
         tracksFromGenParticles,
         plotTrackDCHHitDistances,
         dNdxFromTracks,
-        trackFinder,
-        trackFitter,
+        *tracking_algorithms,
         sipmEdep,
         sipmOptical,
         topoClusterAll,
