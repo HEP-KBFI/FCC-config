@@ -84,24 +84,58 @@ siwrd_digitizer.TrackerHitCollectionName = ["SiWrDDigis"]
 siwrd_digitizer.ForceHitsOntoSurface = True
 
 ############### DCH Digitizer
-from Configurables import DCHdigi_v02
+try:
+    from Configurables import GGTFTrackFinder, GenfitTrackFitter
+    modern_tracking_api = True
+except ImportError:
+    modern_tracking_api = False
 
-dch_digitizer = DCHdigi_v02(
-    "DCHdigi2",
-    InputSimHitCollection=["DCHCollection"],
-    OutputDigihitCollection = ["DCHDigis"],
-    OutputLinkCollection = ["DCHDigisSimAssociationCollection"],
-    DCH_name="DCH_v2",
-    zResolution_mm = 30.,               # in mm
-    xyResolution_mm = 0.1,              # in mm
-    Deadtime_ns = 400.0,                # in ns
-    GasType=0,                          # 0: He(90%)-Isobutane(10%), 1: pure He, 2: Ar(50%)-Ethane(50%), 3: pure Ar
-    ReadoutWindowStartTime_ns=1.0,      # in ns (taking into account time of flight, drift, and signal travel)
-    ReadoutWindowDuration_ns=450.0,     # in ns
-    DriftVelocity_um_per_ns=-1.0,       # in um/ns, if negative, automatically chosen based on GasType
-    SignalVelocity_mm_per_ns=200.0,     # in mm/ns (Default: 2/3 of the speed of light)
-    OutputLevel=INFO,
-)
+# The MLPF IDEA path currently consumes the truth-seeded
+# TracksFromGenParticles collection, not the pattern-recognition tracks from
+# GGTF.  GGTF's dense ONNX inference is both the dominant reconstruction time
+# and the dominant memory consumer, so keep it out of normal production.  It
+# remains available for dedicated detector-reconstruction studies.
+enable_ggtf = os.environ.get("ENABLE_GGTF", "0").lower() in {"1", "true", "yes", "on"}
+
+if modern_tracking_api:
+    from Configurables import DCHdigi_v02
+
+    dch_digitizer = DCHdigi_v02(
+        "DCHdigi2",
+        InputSimHitCollection=["DCHCollection"],
+        OutputDigihitCollection=["DCHDigis"],
+        OutputLinkCollection=["DCHDigisSimAssociationCollection"],
+        DCH_name="DCH_v2",
+        zResolution_mm=30.,              # in mm
+        xyResolution_mm=0.1,             # in mm
+        Deadtime_ns=400.0,               # in ns
+        GasType=0,                       # 0: He(90%)-Isobutane(10%)
+        ReadoutWindowStartTime_ns=1.0,   # in ns
+        ReadoutWindowDuration_ns=450.0,  # in ns
+        DriftVelocity_um_per_ns=-1.0,    # automatically chosen from GasType
+        SignalVelocity_mm_per_ns=200.0,  # in mm/ns
+        OutputLevel=INFO,
+    )
+    dch_digi_collection = "DCHDigis"
+else:
+    # k4RecTracker 0.7.0's GGTF_tracking consumes the former extension EDM,
+    # whereas DCHdigi_v02 produces edm4hep::SenseWireHitCollection.
+    from Configurables import DCHdigi_v01
+
+    dch_digitizer = DCHdigi_v01(
+        "DCHdigi",
+        DCH_simhits=["DCHCollection"],
+        DCH_DigiCollection=["DCH_DigiCollection"],
+        DCH_DigiSimAssociationCollection=["DCH_DigiSimAssociationCollection"],
+        DCH_name="DCH_v2",
+        fileDataAlg="DataAlgFORGEANT.root",
+        calculate_dndx=False,
+        create_debug_histograms=False,
+        zResolution_mm=30.,
+        xyResolution_mm=0.1,
+        OutputLevel=INFO,
+    )
+    dch_digi_collection = "DCH_DigiCollection"
 
 from Configurables import DDPlanarDigi
 
@@ -159,46 +193,58 @@ dNdxFromTracks = TrackdNdxDelphesBased("dNdxFromTracks",
                                   OutputLevel=ERROR)
 
 
-# Load the Geometric Graph Track Finder (GGTF), following example from:
-# k4RecTracker/Tracking/test/testTrackFinder/runTestTrackFinder.py
-from Configurables import GGTFTrackFinder
+# Load the Geometric Graph Track Finder (GGTF) only when explicitly requested,
+# following k4RecTracker/Tracking/test/testTrackFinder/runTestTrackFinder.py.
+# Key4HEP 2026-04-08 exposes the legacy GGTF_tracking component and does not
+# contain GenfitTrackFitter; newer stacks use the modern pair.
+tracking_algorithms = []
+if enable_ggtf:
+    if not modern_tracking_api:
+        from Configurables import GGTF_tracking
 
-url = "https://key4hep.web.cern.ch/testFiles/k4RecTracker/SimpleGatrIDEAv3o1.onnx"
-filename = "SimpleGatrIDEAv3o1.onnx"
-subprocess.run(["wget", url, "-O", filename], check=True)
-absolute_path = os.path.abspath(filename)
+    url = "https://key4hep.web.cern.ch/testFiles/k4RecTracker/SimpleGatrIDEAv3o1.onnx"
+    filename = "SimpleGatrIDEAv3o1.onnx"
+    if not os.path.exists(filename):
+        subprocess.run(["wget", url, "-O", filename], check=True)
+    absolute_path = os.path.abspath(filename)
 
-trackFinder = GGTFTrackFinder(
-    "GGTFTrackFinder",
-    InputPlanarHitCollections=["VTXBDigis", "VTXDDigis", "SiWrDDigis", "SiWrBDigis"],
-    InputWireHitCollections=["DCHDigis"],
-    OutputTracksGGTF=["PrefitTracks"],
-    ModelPath=absolute_path,
-    Tbeta=0.6,    # default clustering parameters
-    Td=0.3,       # form the example in k4RecTracker
-    OutputLevel=INFO,
-)
+    track_finder_type = GGTFTrackFinder if modern_tracking_api else GGTF_tracking
+    trackFinder = track_finder_type(
+        "GGTFTrackFinder" if modern_tracking_api else "GGTF_tracking",
+        InputPlanarHitCollections=["VTXBDigis", "VTXDDigis", "SiWrDDigis", "SiWrBDigis"],
+        InputWireHitCollections=[dch_digi_collection],
+        OutputTracksGGTF=["PrefitTracks"],
+        ModelPath=absolute_path,
+        Tbeta=0.6,    # default clustering parameters
+        Td=0.3,       # from the k4RecTracker example
+        OutputLevel=INFO,
+    )
+    tracking_algorithms.append(trackFinder)
 
-# Track fitter using Genfit2, following example from
-# k4RecTracker/Tracking/test/testTrackFitter/runTestTrackFitter.py
-from Configurables import GenfitTrackFitter
+    if modern_tracking_api:
+        # Track fitter using Genfit2, following example from
+        # k4RecTracker/Tracking/test/testTrackFitter/runTestTrackFitter.py
+        trackFitter = GenfitTrackFitter(
+            "GenfitTrackFitter",
 
-trackFitter = GenfitTrackFitter(
-    "GenfitTrackFitter",
-    
-    InputTracks=["PrefitTracks"],
-    OutputFittedTracks=["FittedTracks"],
-    OutputFittedTracksWithFilteredHits=["FittedTracksWithFilteredHits"],
-    RunSingleEvaluation = True,
-    UseBrems = True,
-    BetaInit = 100,
-    BetaFinal = 0.1,
-    BetaSteps = 15,
-    InitializationType = 1,
-    SkipTrackOrdering = False,
-    FilterTrackHits = True,
-    OutputLevel=INFO,
-)
+            InputTracks=["PrefitTracks"],
+            OutputFittedTracks=["FittedTracks"],
+            OutputFittedTracksWithFilteredHits=["FittedTracksWithFilteredHits"],
+            RunSingleEvaluation = True,
+            UseBrems = True,
+            BetaInit = 100,
+            BetaFinal = 0.1,
+            BetaSteps = 15,
+            InitializationType = 1,
+            SkipTrackOrdering = False,
+            FilterTrackHits = True,
+            OutputLevel=INFO,
+        )
+        tracking_algorithms.append(trackFitter)
+    else:
+        print("Using legacy k4RecTracker API: fitted-track collections will not be produced")
+else:
+    print("GGTF tracking disabled; set ENABLE_GGTF=1 for dedicated tracking studies")
 
 ################ Dual-readout calorimeter
 # SiPM emulation
@@ -277,6 +323,9 @@ sipmOptical = SimulateSiPMwithOpticalPhoton("SimulateSiPMwithOpticalPhoton",
     inputWavlenCollection = "DRcaloSiPMreadoutWaveLen",
     outputHitCollection = "DRcaloSiPMreadoutDigiHit",
     outputTimeStructCollection = "DRcaloSiPMreadoutDigiWaveform",
+    # Preserve the optical digi-hit -> sim-hit path so Cherenkov parent
+    # contributions written by the local k4geo simulation reach truth linking.
+    outputHitLinkCollection = "DRcaloSiPMreadoutDigiHit_cheren_link",
     # wavelength in nm (decreasing order)
     wavelength = [
         900., 850., 800., 750., 725.,
@@ -331,6 +380,10 @@ constNoiseTool = ConstNoiseTool("ConstNoiseTool",
 from Configurables import CaloTopoClusterFCCee
 topoClusterAll = CaloTopoClusterFCCee("topoClusterAll",
     cells = ["DRcaloSiPMreadoutDigiHit","DRcaloSiPMreadoutDigiHit_scint"],
+    # These are two measurements of each physical dual-readout cell. The local
+    # clustering module merges equal cell IDs for topology and stores both
+    # channel sums as named Cluster.shapeParameters.
+    inputEnergyNames = ["energy_cherenkov", "energy_scintillation"],
     clusters = "TopoClusterAll",
     clusterCells = "TopoClusterAllCells",
     useNeighborMap = False,
@@ -342,16 +395,26 @@ topoClusterAll = CaloTopoClusterFCCee("topoClusterAll",
     neighbourSigma = 2,
     lastNeighbourSigma = 0,
     calorimeterIDs=[25],
+    # The local CreateTruthLinks matches copied cells to their original truth
+    # links by detector cellID rather than the collection-local podio index.
+    # Keeping this collection enabled avoids the very slow cross-collection
+    # relation handling in CaloTopoClusterFCCee.
     createClusterCellCollection=True,
     OutputLevel = INFO
 )
 
 from Configurables import CreateTruthLinks
 createTruthLinks = CreateTruthLinks("CreateTruthLinks",
-    cell_hit_links=["DRcaloSiPMreadoutDigiHit_scint_link"],
+    # Both dual-readout channels carry parent-level truth contributions with
+    # the local k4geo and k4RecCalorimeter plugins.
+    cell_hit_links=["DRcaloSiPMreadoutDigiHit_scint_link", "DRcaloSiPMreadoutDigiHit_cheren_link"],
     clusters=["TopoClusterAll"],
+    # The local k4RecCalorimeter skips zero-energy SiPM cells at this cut.
+    # IDEA retains one such digitized cell per simulated cell, so processing
+    # them would dominate truth-link runtime without adding information.
+    minCellEnergy=0.,
     mcparticles="MCParticles",
-    cell_mcparticle_links="CaloHitMCParticleLinks_scint",
+    cell_mcparticle_links="CaloHitMCParticleLinks",
     cluster_mcparticle_links="ClusterMCParticleLinks",
     OutputLevel=INFO
 )
@@ -388,8 +451,7 @@ application_mgr = ApplicationMgr(
         tracksFromGenParticles,
         plotTrackDCHHitDistances,
         dNdxFromTracks,
-        trackFinder,
-        trackFitter,
+        *tracking_algorithms,
         sipmEdep,
         sipmOptical,
         topoClusterAll,
