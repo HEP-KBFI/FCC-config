@@ -672,8 +672,8 @@ def setupDRCFastSim(kernel):
     phys.dump()
 
 
-# turn-on fastsim if the skipScint option of the SD is set to false
-# SIM.physics.setupUserPhysics(setupDRCFastSim)
+# Speed up optical-photon transport through the dual-readout fibers.
+SIM.physics.setupUserPhysics(setupDRCFastSim)
 
 ################################################################################
 ## Properties for the random number generator

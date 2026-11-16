@@ -342,6 +342,7 @@ sipmOptical = SimulateSiPMwithOpticalPhoton("SimulateSiPMwithOpticalPhoton",
     inputTimeStructCollection = "DRcaloSiPMreadoutTimeStruct",
     inputWavlenCollection = "DRcaloSiPMreadoutWaveLen",
     outputHitCollection = "DRcaloSiPMreadoutDigiHit",
+    outputHitLinkCollection = "DRcaloSiPMreadoutDigiHit_cheren_link",
     outputTimeStructCollection = "DRcaloSiPMreadoutDigiWaveform",
     # wavelength in nm (decreasing order)
     wavelength = [
@@ -397,6 +398,7 @@ constNoiseTool = ConstNoiseTool("ConstNoiseTool",
 from Configurables import CaloTopoClusterFCCee
 topoClusterAll = CaloTopoClusterFCCee("topoClusterAll",
     cells = ["DRcaloSiPMreadoutDigiHit","DRcaloSiPMreadoutDigiHit_scint"],
+    inputEnergyNames = ["energy_cherenkov", "energy_scintillation"],
     clusters = "TopoClusterAll",
     clusterCells = "TopoClusterAllCells",
     useNeighborMap = False,
@@ -407,17 +409,18 @@ topoClusterAll = CaloTopoClusterFCCee("topoClusterAll",
     seedSigma = 4,
     neighbourSigma = 2,
     lastNeighbourSigma = 0,
-    calorimeterIDs=[25],
+    calorimeterIDs=[25, 25],
     createClusterCellCollection=True,
     OutputLevel = INFO
 )
 
 from Configurables import CreateTruthLinks
 createTruthLinks = CreateTruthLinks("CreateTruthLinks",
-    cell_hit_links=["DRcaloSiPMreadoutDigiHit_scint_link"],
+    cell_hit_links=["DRcaloSiPMreadoutDigiHit_scint_link", "DRcaloSiPMreadoutDigiHit_cheren_link"],
+    minCellEnergy=0.,
     clusters=["TopoClusterAll"],
     mcparticles="MCParticles",
-    cell_mcparticle_links="CaloHitMCParticleLinks_scint",
+    cell_mcparticle_links="CaloHitMCParticleLinks",
     cluster_mcparticle_links="ClusterMCParticleLinks",
     OutputLevel=INFO
 )
