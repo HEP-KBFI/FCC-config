@@ -198,6 +198,9 @@ if addRecoTracks:
         InputWireHitCollections=["DCHDigis"],
         OutputTracksGGTF=["PrefitTracks"],
         ModelPath=absolute_path,
+        InferenceThreads=int(os.environ.get("GGTF_INFERENCE_THREADS", "4")),
+        # Bound ONNX Runtime's retained per-hit-count allocation plans in batch jobs.
+        SessionRecreateEvents=int(os.environ.get("GGTF_SESSION_RECREATE_EVENTS", "25")),
         Tbeta=0.6,
         Td=0.3,
         OutputLevel=INFO,
